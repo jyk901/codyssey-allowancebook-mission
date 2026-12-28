@@ -105,6 +105,8 @@ def _id_number(item_id: str) -> int:
 
 
 class TransactionRepository:
+    """거래 파일을 '어떻게' 읽고 쓰는지만 책임진다. 카테고리 등록 여부 같은 업무 규칙은 모른다."""
+
     PREFIX = "TX"
 
     def __init__(self, data_dir: Path, sequences: SequenceStore) -> None:

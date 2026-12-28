@@ -1,5 +1,8 @@
 import io
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -52,6 +55,26 @@ class AppTest(unittest.TestCase):
         self.assertEqual(self.rows()[0]["tags"], ["meal"])
         for name in ("transactions", "categories", "budgets"):
             self.assertTrue((self.data / f"{name}.jsonl").exists())
+
+    def test_data_survives_restart(self):
+        """매번 새 프로세스로 실행해, 종료 후에도 데이터가 파일에 남는지 확인한다."""
+        def run(*args, text=""):
+            result = subprocess.run(
+                [sys.executable, "-m", "budget_app", *args, "--data-dir", str(self.data)],
+                input=text, capture_output=True, encoding="utf-8", timeout=30,
+                cwd=Path(__file__).parent.parent, env={**os.environ, "PYTHONUTF8": "1"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        def snapshot():
+            return [run("list"), run("summary", "--month", "2024-01"), run("category", "list")]
+
+        run("add", text="2024-01-15\nexpense\nfood\n15000\n점심\nmeal\n")
+        run("budget", "set", "--month", "2024-01", "--amount", "500000")
+        before = snapshot()
+        self.assertIn("TX-000001", before[0])
+        self.assertIn("500,000원", before[1])
+        self.assertEqual(snapshot(), before)
 
     def test_add_reprompts_on_invalid_values(self):
         code, out, err = self.run_app("add", inputs=[

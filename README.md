@@ -81,6 +81,59 @@ python -m budget_app backup
 
 `data/`는 개인 정보이므로 `.gitignore`로 제외했습니다. 백업을 복구하려면 zip 안의 파일을 데이터 폴더에 덮어쓰면 됩니다.
 
+### 영구 저장 검증: 재실행 전후 비교
+
+이 프로그램은 명령을 한 번 실행할 때마다 프로세스가 완전히 종료됩니다. 따라서 다음 명령이 보여 주는 데이터는 메모리가 아니라 파일에서 다시 읽은 것입니다. 아래는 같은 `--data-dir`로 실제 실행한 결과입니다.
+
+**1) 데이터 저장** (거래 2건은 `add`로 대화형 입력, 각각 실행 후 종료)
+
+```
+$ python -m budget_app add --data-dir ./demo-data
+[저장 완료] id=TX-000001
+$ python -m budget_app add --data-dir ./demo-data
+[저장 완료] id=TX-000002
+$ python -m budget_app budget set --month 2024-01 --amount 500000 --data-dir ./demo-data
+[저장 완료] 2024-01 예산 500,000원
+```
+
+**2) 첫 번째 조회 (재실행 전)**
+
+```
+$ python -m budget_app list --data-dir ./demo-data
+TX-000001 | 2024-01-15 | expense | food         |        15,000 | 점심                     | meal
+TX-000002 | 2024-01-14 | income  | salary       |     3,000,000 | 월급                     |
+
+$ python -m budget_app summary --month 2024-01 --data-dir ./demo-data
+총 수입: 3,000,000원
+총 지출: 15,000원
+잔액: 2,985,000원
+예산: 500,000원 (사용률 3.0%)
+```
+
+**3) 프로그램 종료 후 같은 폴더로 다시 조회 (재실행 후)**
+
+```
+$ python -m budget_app list --data-dir ./demo-data
+TX-000001 | 2024-01-15 | expense | food         |        15,000 | 점심                     | meal
+TX-000002 | 2024-01-14 | income  | salary       |     3,000,000 | 월급                     |
+
+$ python -m budget_app summary --month 2024-01 --data-dir ./demo-data
+총 수입: 3,000,000원
+총 지출: 15,000원
+잔액: 2,985,000원
+예산: 500,000원 (사용률 3.0%)
+```
+
+(폴더 경로는 짧게 바꿔 적었고, 표 제목 줄과 지출 TOP 부분은 줄였습니다.)
+
+| 확인 항목 | 재실행 전 | 재실행 후 | 결과 |
+| --- | --- | --- | --- |
+| 거래 (`transactions.jsonl`) | 2건, TX-000001 / TX-000002 | 2건, TX-000001 / TX-000002 | 동일 |
+| 예산 (`budgets.jsonl`) | 500,000원 | 500,000원 | 동일 |
+| 카테고리 (`categories.jsonl`) | 5개 | 5개 | 동일 |
+
+`list`, `summary`, `category list`의 전체 출력을 `diff`로 비교해 차이가 없었고, JSONL 파일의 SHA-256 해시도 같았습니다. 같은 검증을 `tests/test_app.py`의 `test_data_survives_restart`가 매번 별도 프로세스를 띄워 자동으로 확인합니다.
+
 ### 저장 형식 선택: JSONL과 CSV 비교
 
 **저장은 JSONL, 교환은 CSV**로 나누었습니다. 저장 파일은 프로그램이 정확하게 다시 읽는 것이 중요하고, 교환 파일은 사람이 엑셀 같은 다른 프로그램에서 여는 것이 중요하기 때문입니다.
@@ -152,6 +205,22 @@ import는 잘못된 행을 건너뛰고 이유를 출력합니다. 중복 검사
 | `cli.py` | 명령 해석, 대화형 입력, 출력 |
 | `decorators.py` | 예외 처리, 실행 로그, 시간 측정 |
 | `errors.py` | 원인과 힌트를 담는 예외 |
+
+### 클래스 책임 경계: TransactionRepository와 BudgetService
+
+나누는 기준은 **"무엇이 바뀔 때 이 클래스를 고치는가"** 입니다. 저장 방식이 바뀌면 `TransactionRepository`를, 가계부 규칙이 바뀌면 `BudgetService`를 고칩니다.
+
+| 비교 | `TransactionRepository` (저장소) | `BudgetService` (서비스) |
+| --- | --- | --- |
+| 답하는 질문 | 거래를 파일에 **어떻게** 읽고 쓰는가? | 가계부로서 **무엇을** 허용하고 계산하는가? |
+| 맡은 일 | 한 줄씩 읽기, 최신순 조회, id 발급, 임시 파일로 안전하게 교체 | 등록된 카테고리인지 확인, 월별 합계, 사용 중인 카테고리 삭제 막기, 반복 내역 중복 방지 |
+| 다루는 범위 | 거래 파일 (id 번호는 `SequenceStore`에 맡김) | 거래, 카테고리, 예산, 반복 내역을 조합 |
+| 모르는 것 | 카테고리 등록 여부, 예산, 화면 | JSONL 형식, 줄 위치, 임시 파일, 화면 |
+| 바꾸는 이유 | 저장 형식을 JSONL에서 다른 것으로 바꿀 때 | 업무 규칙을 바꿀 때 |
+
+예를 들어 거래를 추가하면 `BudgetService.add`가 카테고리가 등록되어 있는지 **판단**하고, 통과한 거래만 `TransactionRepository.append_many`에 넘깁니다. 저장소는 규칙을 다시 묻지 않고 id를 붙여 **저장**만 합니다. 카테고리 확인에는 다른 파일(`categories.jsonl`)이 필요하므로, 거래 파일만 맡은 저장소가 아니라 여러 저장소를 아는 서비스에 두었습니다.
+
+두 클래스가 주고받는 `Transaction`은 거래 1건의 값과 형식(날짜, 양수 금액 등)만 책임집니다. 의존 방향은 `cli → service → repository → models` 한쪽이며, 모델은 다른 계층을 알지 못합니다.
 
 ### 설계 설명
 

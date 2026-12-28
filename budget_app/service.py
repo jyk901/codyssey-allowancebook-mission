@@ -23,6 +23,8 @@ MAX_REASONS = 10
 
 
 class BudgetService:
+    """'무엇을' 허용하고 계산할지 책임진다. 여러 저장소를 조합하며 파일 형식은 모른다."""
+
     def __init__(self, data_dir: Path) -> None:
         data_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir = data_dir
