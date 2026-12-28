@@ -208,6 +208,17 @@ class AppTest(unittest.TestCase):
         self.fails("import", "--from", self.root / "none.csv")
         self.assertEqual(len(self.rows()), 1)
 
+    def test_strict_import_is_all_or_nothing(self):
+        self.add()
+        before = (self.data / "transactions.jsonl").read_bytes()
+        source = self.root / "in.csv"
+        good = "date,type,category,amount\n2024-01-01,expense,food,100\n"
+        source.write_text(good + "2024-01-01,expense,food,-1\n", encoding="utf-8")
+        self.assertIn("3번째 줄", self.fails("import", "--from", source, "--strict"))
+        self.assertEqual((self.data / "transactions.jsonl").read_bytes(), before)
+        source.write_text(good, encoding="utf-8")
+        self.assertIn("imported=1, skipped=0", self.ok("import", "--from", source, "--strict"))
+
     def test_recurring_is_idempotent_and_clamps_day(self):
         self.fails("recurring", "generate", "--month", "2024-02")
         rule = ["31", "expense", "rent", "500000", "월세", ""]

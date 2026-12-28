@@ -131,7 +131,7 @@ def cmd_category_remove(service: BudgetService, args: argparse.Namespace) -> Non
 
 
 def cmd_import(service: BudgetService, args: argparse.Namespace) -> None:
-    result = service.import_csv(args.source)
+    result = service.import_csv(args.source, args.strict)
     print(f"[완료] imported={result.imported}, skipped={result.skipped}")
     for reason in result.reasons:
         print(f"  - {reason}")
@@ -286,6 +286,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = command(commands, "import", "CSV에서 거래 일괄 등록", cmd_import)
     sub.add_argument("--from", dest="source", type=Path, required=True, metavar="CSV", help="가져올 CSV 파일")
+    sub.add_argument("--strict", action="store_true", help="잘못된 행이 하나라도 있으면 전체 취소")
 
     sub = command(commands, "export", "CSV로 내보내기 (기간 조건 필수)", cmd_export)
     sub.add_argument("--out", type=Path, required=True, metavar="CSV", help="저장할 CSV 파일")

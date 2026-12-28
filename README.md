@@ -2,6 +2,14 @@
 
 수입과 지출을 터미널에서 관리하는 콘솔 가계부입니다. Python 3.10 이상과 **표준 라이브러리만** 사용하므로 `pip install`이 필요 없습니다.
 
+**주요 설명 바로가기**
+
+- [명령별 실행 예시](#명령별-실행-예시) / [오류 출력과 종료 코드](#오류-출력과-종료-코드)
+- [재실행해도 데이터가 남는지 검증한 결과](#영구-저장-검증-재실행-전후-비교)
+- [JSONL과 CSV 비교](#저장-형식-선택-jsonl과-csv-비교) / [CSV 스키마와 검증 규칙](#importexport-csv-스키마와-검증-규칙)
+- [두 클래스의 책임 경계](#클래스-책임-경계-transactionrepository와-budgetservice) / [요청-처리-저장 흐름](#요청-처리-저장-흐름)
+- [10만 건 성능 측정](#성능-측정-거래-10만-건)
+
 ## 실행 방법
 
 이 README가 있는 폴더에서 실행합니다.
@@ -30,14 +38,18 @@ python -m unittest
 | `delete` | 거래 삭제 | `--id` (필수) |
 | `budget set` / `budget list` | 예산 저장 / 조회 | `--month`, `--amount` |
 | `category add` / `list` / `remove` | 카테고리 관리 | `--name` (생략 시 대화형), `--replace-with` (remove) |
-| `import` | CSV 일괄 등록 | `--from <csv>` (필수) |
+| `import` | CSV 일괄 등록 | `--from <csv>` (필수), `--strict` (잘못된 행이 있으면 전체 취소) |
 | `export` | CSV 저장 | `--out <csv>` (필수), `--month` 또는 `--from`/`--to` 중 하나 이상 필수 |
 | `recurring add` / `list` / `remove` / `generate` | 반복 내역 (보너스) | `--id` (remove), `--month` (generate) |
 | `backup` | 백업 파일 생성 (보너스) | |
 
 모든 명령에서 `--help`와 `--data-dir <폴더>`를 쓸 수 있습니다.
 
-### 예시
+### 명령별 실행 예시
+
+아래는 실제 실행 결과입니다. 파일 경로는 짧게 바꿔 적었습니다.
+
+**거래 추가 (add, 대화형)**
 
 ```
 $ python -m budget_app add
@@ -51,23 +63,130 @@ $ python -m budget_app add
 [저장 완료] id=TX-000001
 ```
 
+이어지는 예시는 CSV로 거래 4건을 가져온 새 데이터 폴더에서 차례로 실행한 것입니다.
+
+**가져오기, 목록, 검색 (import, list, search)**
+
 ```
-python -m budget_app list --limit 3
-python -m budget_app search --from 2024-01-01 --to 2024-01-31 --category food --q 점심
-python -m budget_app update --id TX-000001 --amount 20000 --memo "저녁"
-python -m budget_app delete --id TX-000001
-python -m budget_app budget set --month 2024-01 --amount 500000
-python -m budget_app summary --month 2024-01 --top 3
-python -m budget_app category remove --name food --replace-with etc
-python -m budget_app export --out export.csv --month 2024-01
-python -m budget_app import --from import.csv
+$ python -m budget_app import --from import.csv
+[완료] imported=4, skipped=0
+
+$ python -m budget_app list --limit 2
+ID        | 날짜       | 타입    | 카테고리     |          금액 | 메모                     | 태그
+----------+------------+---------+--------------+---------------+--------------------------+-----------------
+TX-000004 | 2024-01-22 | expense | transport    |        20,000 | 버스                     |
+TX-000003 | 2024-01-20 | expense | rent         |       150,000 | 월세                     |
+
+$ python -m budget_app search --type expense --q 점심
+ID        | 날짜       | 타입    | 카테고리     |          금액 | 메모                     | 태그
+----------+------------+---------+--------------+---------------+--------------------------+-----------------
+TX-000002 | 2024-01-15 | expense | food         |        45,000 | 점심                     | meal,work
+```
+
+**예산 저장 → 조회 → 월 요약 (budget, summary)**
+
+`budget set`으로 저장한 월 예산을 `summary`가 같은 월의 총 지출과 비교해 사용률과 초과 여부를 보여 줍니다. `budget list`는 저장된 예산 금액만 보여 줍니다.
+
+```
+$ python -m budget_app budget set --month 2024-01 --amount 500000
+[저장 완료] 2024-01 예산 500,000원
+
+$ python -m budget_app budget list --month 2024-01
+2024-01 | 500,000원
+
+$ python -m budget_app summary --month 2024-01 --top 3
+[2024-01 요약]
+총 수입: 3,000,000원
+총 지출: 215,000원
+잔액: 2,785,000원
+예산: 500,000원 (사용률 43.0%)
+
+지출 TOP 3
+1) rent 150,000원
+2) food 45,000원
+3) transport 20,000원
+```
+
+예산을 200,000원으로 낮추면 같은 달 요약에 경고가 나옵니다.
+
+```
+$ python -m budget_app budget set --month 2024-01 --amount 200000
+$ python -m budget_app summary --month 2024-01 --top 3
+...
+예산: 200,000원 (사용률 107.5%)
+[경고] 예산을 15,000원 초과했습니다!
+```
+
+**사용 중인 카테고리 삭제와 대체 (category)**
+
+```
+$ python -m budget_app category remove --name food
+[오류] 거래 또는 반복 내역에서 사용 중인 카테고리입니다: food
+[힌트] 대체 카테고리를 지정하세요: category remove --name food --replace-with <카테고리>
+
+$ python -m budget_app category remove --name food --replace-with etc
+[삭제 완료] category=food
+
+$ python -m budget_app search --category etc
+ID        | 날짜       | 타입    | 카테고리     |          금액 | 메모                     | 태그
+----------+------------+---------+--------------+---------------+--------------------------+-----------------
+TX-000002 | 2024-01-15 | expense | etc          |        45,000 | 점심                     | meal,work
+```
+
+food를 쓰던 거래가 etc로 옮겨진 뒤 food가 삭제되었습니다.
+
+**수정, 삭제, 내보내기 (update, delete, export)**
+
+```
+$ python -m budget_app update --id TX-000002 --amount 50000
+[수정 완료] id=TX-000002
+ID        | 날짜       | 타입    | 카테고리     |          금액 | 메모                     | 태그
+----------+------------+---------+--------------+---------------+--------------------------+-----------------
+TX-000002 | 2024-01-15 | expense | etc          |        50,000 | 점심                     | meal,work
+
+$ python -m budget_app delete --id TX-000004
+[삭제 완료] id=TX-000004
+
+$ python -m budget_app export --out export.csv --month 2024-01
+[완료] export.csv (3 records)
+```
+
+**반복 내역, 백업 (보너스)**
+
+```
+python -m budget_app recurring add
 python -m budget_app recurring generate --month 2024-01
 python -m budget_app backup
 ```
 
+### 오류 출력과 종료 코드
+
+오류는 스택트레이스 대신 원인과 해결 힌트로 출력합니다.
+
+```
+$ python -m budget_app delete --id TX-999999
+[오류] 없는 데이터입니다: id=TX-999999
+[힌트] list 또는 search 명령으로 id를 확인하세요.
+
+$ python -m budget_app summary --month 2024-13
+[오류] 명령을 이해할 수 없습니다: argument --month: 월 형식이 올바르지 않습니다 (YYYY-MM). 예: 2024-01
+[힌트] python -m budget_app summary --help 로 사용법을 확인하세요.
+
+$ python -m budget_app export --out x.csv
+[오류] 내보낼 기간이 없습니다.
+[힌트] --month YYYY-MM 또는 --from YYYY-MM-DD --to YYYY-MM-DD를 지정하세요.
+```
+
+| 종료 코드 | 의미 | 예 |
+| --- | --- | --- |
+| `0` | 정상 종료 | 저장 완료, 조회 결과가 "데이터 없음"인 경우 포함 |
+| `1` | 처리 중 오류 | 없는 id, 사용 중인 카테고리 삭제, 손상된 파일 |
+| `2` | 명령 사용법 오류 | 필수 옵션 누락, 잘못된 월 형식이나 금액 |
+| `130` | 사용자 취소 | Ctrl+C |
+
 ## 저장 파일
 
-기본 위치는 실행한 폴더의 `./data`이고 `--data-dir`로 바꿀 수 있습니다. 형식은 **JSONL**(한 줄에 JSON 하나, UTF-8)이며, 파일이 없으면 자동으로 만듭니다.
+기본 위치는 실행한 폴더의 `./data`이고 `--data-dir`로 바꿀 수 있습니다. 형식은 **JSONL**(한 줄에 JSON 하나, UTF-8)이며, 파일이 없으면 자동으로 만듭니다. 프로그램을 종료하고 다시 실행해도 데이터가 그대로 남는 것을 [재실행 전후 비교](#영구-저장-검증-재실행-전후-비교)로 확인했습니다.
 
 | 파일 | 내용 | 한 줄 예시 |
 | --- | --- | --- |
@@ -154,7 +273,7 @@ $ python -m budget_app summary --month 2024-01 --data-dir ./demo-data
 2. "한 줄 = 거래 1건"이 보장되어 제너레이터로 한 줄씩 읽기 쉽습니다. 최신순 조회(`iter_latest`)도 줄 위치를 이용합니다.
 3. 파일이 손상되면 몇 번째 줄이 문제인지 정확히 알려 줄 수 있습니다.
 
-대신 파일이 CSV보다 커지는 단점은 받아들였습니다. 개인 가계부 규모에서는 용량보다 정확성이 더 중요하다고 판단했습니다.
+대신 파일이 CSV보다 커지는 단점은 받아들였습니다. 같은 거래 10만 건을 저장하면 JSONL은 15.4MB, CSV는 4.9MB로 약 3배입니다. 다만 한 건에 약 150바이트이므로, 개인 가계부 규모에서는 용량보다 정확성이 더 중요하다고 판단했습니다.
 
 **교환에 CSV를 고른 이유**
 
@@ -170,28 +289,48 @@ CSV에는 자료형이 없으므로 `import`할 때 날짜, 타입, 금액, 카�
 - **id**: 삭제한 거래의 id는 다시 쓰지 않습니다.
 - **반복 내역**: 같은 달에 `generate`를 여러 번 실행해도 중복되지 않습니다. 단, 생성된 거래를 삭제한 뒤 다시 실행하면 새로 생성됩니다. 31일 반복인데 그 달에 31일이 없으면 말일로 만듭니다.
 - **손상된 파일**: 몇 번째 줄이 문제인지 알리고 멈춥니다. 원본은 건드리지 않습니다.
-- **종료 코드**: 정상 `0`, 처리 오류 `1`, 명령 사용법 오류 `2`, 사용자 취소 `130`.
-- **한계**: 여러 터미널에서 동시에 쓰는 상황은 지원하지 않습니다.
+- **원자적 저장이 보장하는 것**: 임시 파일에 모두 쓴 뒤 `os.replace`로 한 번에 교체하므로, 저장 도중 오류가 나도 쓰다 만 파일이 남지 않고 이전 내용이 유지됩니다.
+- **동시성 한계**: 파일 잠금은 없습니다. 두 터미널에서 동시에 저장하면 파일이 깨지지는 않지만, 나중에 교체한 쪽만 남아 먼저 저장한 변경이 사라질 수 있습니다. 혼자 쓰는 가계부를 전제로 한 선택이며, 여러 명이 쓰려면 잠금 파일이나 데이터베이스가 필요합니다.
 
-## import/export CSV 스키마
+## import/export CSV 스키마와 검증 규칙
 
-UTF-8, 헤더 포함.
+공통: UTF-8, 헤더 포함. Excel이 붙이는 BOM도 읽을 수 있습니다.
 
-| column | required | 설명 |
-| --- | --- | --- |
-| date | Y | YYYY-MM-DD |
-| type | Y | income / expense |
-| category | Y | 등록된 카테고리 |
-| amount | Y | 양수 정수 |
-| memo | N | 문자열 |
-| tags | N | 쉼표(,) 구분 문자열 |
+| column | required | 설명 | import 검증 규칙 | 올바른 예 | 거부되는 예 |
+| --- | --- | --- | --- | --- | --- |
+| date | Y | YYYY-MM-DD | 실제로 있는 날짜 | `2024-01-15` | `2024-02-30`, `2024-1-5` |
+| type | Y | income / expense | 둘 중 하나 (대소문자 무관) | `expense` | `지출` |
+| category | Y | 등록된 카테고리 | `category list`에 있는 이름 | `food` | 등록하지 않은 이름 |
+| amount | Y | 양수 정수 | 1 이상 (천 단위 쉼표 허용) | `15000` | `0`, `-1`, `1.5` |
+| memo | N | 문자열 | 앞뒤 공백 제거 | `점심` | 없음 |
+| tags | N | 쉼표(,) 구분 문자열 | 공백과 중복 제거 | `"meal,work"` | 없음 |
 
 ```csv
 date,type,category,amount,memo,tags
 2024-01-15,expense,food,15000,점심,"meal,work"
 ```
 
-import는 잘못된 행을 건너뛰고 이유를 출력합니다. 중복 검사는 하지 않으므로 같은 파일을 두 번 가져오면 두 번 등록됩니다.
+export는 저장할 때 이미 검증된 거래를 같은 컬럼 순서로 씁니다. 따라서 내보낸 파일은 카테고리만 등록되어 있으면 그대로 다시 가져올 수 있습니다.
+
+### 잘못된 행 처리: 부분 성공과 전체 취소
+
+| 방식 | 명령 | 잘못된 행이 있을 때 |
+| --- | --- | --- |
+| 부분 성공 (기본) | `import --from bad.csv` | 올바른 행만 저장하고 건너뛴 이유를 출력. 종료 코드 0 |
+| 전체 취소 | `import --from bad.csv --strict` | 한 건도 저장하지 않고 첫 문제를 출력. 종료 코드 1 |
+
+```
+$ python -m budget_app import --from bad.csv
+[완료] imported=1, skipped=2
+  - 3번째 줄: 날짜 형식이 올바르지 않습니다 (YYYY-MM-DD).
+  - 4번째 줄: 등록되지 않은 카테고리입니다: cafe
+
+$ python -m budget_app import --from bad.csv --strict
+[오류] 3번째 줄 때문에 전체를 취소했습니다: 날짜 형식이 올바르지 않습니다 (YYYY-MM-DD).
+[힌트] CSV를 고친 뒤 다시 실행하거나 --strict 없이 실행하세요.
+```
+
+헤더에 필수 컬럼이 없거나 UTF-8이 아니면 어느 방식이든 전체를 취소합니다. 중복 검사는 하지 않으므로 같은 파일을 두 번 가져오면 두 번 등록됩니다.
 
 ## 구조
 
@@ -205,6 +344,28 @@ import는 잘못된 행을 건너뛰고 이유를 출력합니다. 중복 검사
 | `cli.py` | 명령 해석, 대화형 입력, 출력 |
 | `decorators.py` | 예외 처리, 실행 로그, 시간 측정 |
 | `errors.py` | 원인과 힌트를 담는 예외 |
+
+보조 모듈의 경계: `formatter.py`는 문자열을 만들기만 하고 출력은 `cli.py`가 합니다. `csv_io.py`는 컬럼과 인코딩만 다루고, 행의 값이 올바른지는 `service.py`가 판단합니다. `decorators.py`는 가계부 기능을 전혀 모릅니다.
+
+### 요청-처리-저장 흐름
+
+```
+사용자: python -m budget_app add
+   |
+   v
+[cli.py]  명령 해석, input()으로 값 받기  <---- [decorators.py] 예외 처리, 로그
+   |  Transaction (models.py가 값 검증)
+   v
+[service.py]  업무 규칙 확인: 등록된 카테고리인가?  ----> [csv_io.py] import/export일 때만
+   |  통과한 거래만 전달
+   v
+[repository.py]  id 발급 -> 임시 파일에 쓰기 -> os.replace로 교체
+   |
+   v
+data/transactions.jsonl
+
+결과: repository -> service -> cli -> (목록/요약이면 formatter.py로 정렬) -> 화면
+```
 
 ### 클래스 책임 경계: TransactionRepository와 BudgetService
 
@@ -224,7 +385,59 @@ import는 잘못된 행을 건너뛰고 이유를 출력합니다. 중복 검사
 
 ### 설계 설명
 
-- **제너레이터**: `JsonlFile.iter_items`가 한 줄씩 `yield`하므로 파일이 커져도 전체를 메모리에 올리지 않습니다. 최신순 정렬에는 모든 거래의 순서가 필요하므로, `iter_latest`는 거래 본문 대신 (날짜, 번호, 줄 위치)만 모아 정렬하고 그 위치에서 한 건씩 다시 읽습니다. `--limit N`이면 이 위치 정보도 N개만 유지합니다.
-- **데코레이터**: `@handle_errors`(예외 → 원인+힌트, 종료 코드), `@log_execution`(로그), `@measure_time`(시간). 기능 함수에 같은 `try/except`나 로그 코드를 반복하지 않아도 됩니다.
-- **타입 힌트**: 예를 들어 `parse_amount(text: str) -> int`는 "문자열을 받아 검증된 정수를 준다"는 계약입니다. 이후 코드는 금액이 문자열일 가능성을 걱정하지 않아도 됩니다.
-- **원자적 저장**: 같은 폴더의 임시 파일에 전부 쓴 뒤 `os.replace`로 교체합니다. 도중에 실패하면 임시 파일만 버려지고 원본은 남습니다.
+**제너레이터 (스트리밍)**
+
+`JsonlFile.iter_items`가 한 줄씩 `yield`하므로 파일이 커져도 전체를 메모리에 올리지 않습니다. 최신순 정렬에는 모든 거래의 순서가 필요하므로, `iter_latest`는 거래 본문 대신 (날짜, 번호, 줄 위치)만 모아 정렬하고 그 위치에서 한 건씩 다시 읽습니다.
+
+- `list --limit N`: 위치 정보를 N개만 유지하므로 메모리가 파일 크기와 거의 무관합니다.
+- `search`: 조건에 맞은 건수만큼 위치 정보를 모으므로 **메모리가 결과 건수에 비례해 늘어납니다.** 10만 건이 모두 일치하면 약 19MB였습니다. 이보다 훨씬 큰 데이터라면 외부 정렬이나 데이터베이스 색인이 필요합니다.
+
+**데코레이터 (공통 관심사 분리)**
+
+| 데코레이터 | 하는 일 | 실제 적용 위치 |
+| --- | --- | --- |
+| `@handle_errors` | 예외를 원인+힌트와 종료 코드로 변환 | `cli.py`의 `def run(args) -> int` |
+| `@log_execution` | 시작/완료/실패를 `app.log`에 기록 | `cli.py`의 `def dispatch(args) -> None` |
+| `@measure_time` | 실행 시간을 `app.log`에 기록 | `service.py`의 `summary`, `import_csv`, `export_csv` |
+
+모든 명령이 `run → dispatch`를 거치므로, 명령 함수마다 같은 `try/except`나 로그 코드를 반복하지 않아도 됩니다.
+
+**타입 힌트 (입출력 계약)**
+
+- 함수: `parse_amount(text: str) -> int`는 "문자열을 받아 검증된 정수를 준다"는 계약입니다. 이후 코드는 금액이 문자열일 가능성을 걱정하지 않아도 됩니다.
+- 데이터 구조: `Transaction` dataclass는 거래 1건이 어떤 값으로 이루어지는지 보여 줍니다.
+
+```python
+@dataclass(frozen=True)
+class Transaction:
+    id: str
+    type: str
+    date: str
+    amount: int
+    category: str
+    memo: str = ""                # 기본값이 있으므로 선택 항목
+    tags: tuple[str, ...] = ()    # 문자열 여러 개
+    source: str = ""
+```
+
+- 복합 타입: `iter_latest(...) -> Iterator[Transaction]`은 "목록 전체가 아니라 거래를 하나씩 준다"는 뜻이고, `MonthlySummary`의 `budget: int | None`은 "예산이 없을 수 있으니 확인하고 쓰라"는 뜻입니다.
+
+타입 힌트는 실행 중에 값을 검사하지 않습니다. 그래서 실제 값은 `__post_init__`에서 따로 검증합니다.
+
+### 성능 측정: 거래 10만 건
+
+`python tools/benchmark.py`로 측정했습니다(Python 3.13, Windows 11). 시간은 PC에 따라 달라집니다.
+
+| 작업 | 시간 | 최대 메모리 |
+| --- | --- | --- |
+| 비교용: 전부 메모리에 올려 정렬한 뒤 20건 | 0.99초 | 61.06MB |
+| `list --limit 20` (스트리밍) | 0.83초 | 0.02MB |
+| `summary` (한 번 읽으며 누적) | 0.77초 | 0.01MB |
+| `search` (10만 건 모두 일치) | 2.30초 | 18.57MB |
+| JSONL 읽기 + 해석 + 값 검증 | 0.74초 | 0.01MB |
+| CSV 읽기 (값 검증 없음) | 0.23초 | 0.07MB |
+
+- **개선 효과**: 스트리밍으로 `list`의 메모리가 61MB에서 0.02MB로 줄었습니다. 시간은 0.99초에서 0.83초로 조금만 줄었습니다. 스트리밍의 이점은 속도보다 메모리입니다.
+- **병목**: `list` 0.83초 중 0.74초가 JSONL 한 줄씩 해석하고 검증하는 시간입니다. 정렬은 병목이 아닙니다. `search`는 결과를 다시 읽으므로 이 비용이 한 번 더 듭니다.
+- **저장 비용**: 추가, 수정, 삭제는 안전을 위해 파일 전체를 다시 쓰므로 거래가 많아질수록 느려집니다.
+- CSV 읽기에는 값 검증이 빠져 있어 JSONL과 속도를 그대로 비교할 수는 없습니다.

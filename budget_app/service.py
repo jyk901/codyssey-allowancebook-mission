@@ -128,8 +128,11 @@ class BudgetService:
     # --- CSV ---
 
     @measure_time
-    def import_csv(self, path: Path) -> ImportResult:
-        """올바른 행만 등록하고 잘못된 행은 이유와 함께 건너뛴다."""
+    def import_csv(self, path: Path, strict: bool = False) -> ImportResult:
+        """올바른 행만 등록하고 잘못된 행은 이유와 함께 건너뛴다.
+
+        strict이면 잘못된 행이 하나라도 있을 때 전체를 취소한다(한 건도 저장하지 않음).
+        """
         if path.is_dir():
             raise ValidationError(f"파일이 아니라 폴더입니다: {path}", "CSV 파일 이름까지 적으세요.")
         categories = set(self.categories())
@@ -149,6 +152,11 @@ class BudgetService:
                         memo=row["memo"].strip(), tags=parse_tags(row["tags"]),
                     )
                 except AppError as error:
+                    if strict:  # 임시 파일만 버려지므로 원본은 가져오기 전 그대로다.
+                        raise ValidationError(
+                            f"{line}번째 줄 때문에 전체를 취소했습니다: {error.message}",
+                            "CSV를 고친 뒤 다시 실행하거나 --strict 없이 실행하세요.",
+                        ) from None
                     skipped += 1
                     if len(reasons) < MAX_REASONS:
                         reasons.append(f"{line}번째 줄: {error.message}")
