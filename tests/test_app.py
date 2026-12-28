@@ -159,6 +159,20 @@ class AppTest(unittest.TestCase):
         self.assertIn("2번째 줄", self.fails("delete", "--id", "TX-000001"))
         self.assertEqual(path.read_bytes(), before)
 
+    def test_malformed_stored_values_are_reported_as_corruption(self):
+        self.add()
+        path = self.data / "transactions.jsonl"
+        good = self.rows()[0]
+        for change in ({"id": "X"}, {"id": "TX-abc"}, {"id": 5}, {"memo": 5}, {"tags": None}, {"tags": [1]},
+                       {"amount": "10"}, {"date": "2024-13-01"}, {"extra": 1}):
+            with self.subTest(change=change):
+                path.write_text(json.dumps({**good, **change}) + "\n", encoding="utf-8")
+                self.assertIn("손상", self.fails("list"))
+
+    def test_folder_given_instead_of_csv(self):
+        self.assertIn("폴더입니다", self.fails("import", "--from", self.root))
+        self.assertIn("폴더입니다", self.fails("export", "--out", self.root, "--month", "2024-01"))
+
     def test_category(self):
         self.assertIn("category=book", self.ok("category", "add", inputs=["book"]))
         self.fails("category", "add", "--name", "book")

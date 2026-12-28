@@ -73,6 +73,18 @@ def _check_amount(value: Any) -> None:
         raise ValidationError("금액은 0보다 큰 정수여야 합니다.", "예: 15000")
 
 
+def _check_stored(data: dict[str, Any], prefix: str) -> dict[str, Any]:
+    """파일에서 읽은 한 건의 id, 메모, 태그 형식을 확인한다."""
+    tags = data.get("tags", [])
+    if not (
+        re.fullmatch(rf"{prefix}-[0-9]+", data["id"])
+        and isinstance(data.get("memo", ""), str)
+        and isinstance(tags, list) and all(isinstance(tag, str) for tag in tags)
+    ):
+        raise ValidationError("저장된 데이터의 형식이 올바르지 않습니다.")
+    return {**data, "tags": tuple(tags)}
+
+
 # --- 데이터 모델 ---------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -103,7 +115,7 @@ class Transaction:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Transaction:
-        return cls(**{**data, "tags": tuple(data.get("tags", ()))})
+        return cls(**_check_stored(data, "TX"))
 
 
 @dataclass(frozen=True)
@@ -136,7 +148,7 @@ class RecurringRule:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RecurringRule:
-        return cls(**{**data, "tags": tuple(data.get("tags", ()))})
+        return cls(**_check_stored(data, "RC"))
 
 
 @dataclass(frozen=True)

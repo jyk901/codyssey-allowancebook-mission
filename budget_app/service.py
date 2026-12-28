@@ -130,6 +130,8 @@ class BudgetService:
     @measure_time
     def import_csv(self, path: Path) -> ImportResult:
         """올바른 행만 등록하고 잘못된 행은 이유와 함께 건너뛴다."""
+        if path.is_dir():
+            raise ValidationError(f"파일이 아니라 폴더입니다: {path}", "CSV 파일 이름까지 적으세요.")
         categories = set(self.categories())
         skipped = 0
         reasons: list[str] = []
@@ -160,6 +162,8 @@ class BudgetService:
     def export_csv(self, path: Path, condition: TransactionFilter) -> int:
         if path.suffix.lower() == ".jsonl":
             raise ValidationError("내보낼 파일이 저장 데이터를 덮어쓸 수 있습니다.", "예: --out export.csv")
+        if path.is_dir():
+            raise ValidationError(f"파일이 아니라 폴더입니다: {path}", "파일 이름까지 적으세요. 예: --out export.csv")
         if not path.parent.is_dir():
             raise ValidationError(f"폴더가 없습니다: {path.parent}", "먼저 폴더를 만들어 주세요.")
         return csv_io.write_rows(path, self.search(condition))
